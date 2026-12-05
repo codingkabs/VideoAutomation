@@ -70,7 +70,7 @@ def video_codec_args(video_bitrate_k: int | None = None) -> list[str]:
         args += ["-b:v", f"{video_bitrate_k}k", "-maxrate", f"{int(video_bitrate_k * 1.2)}k",
                  "-bufsize", f"{video_bitrate_k * 2}k"]
     else:
-        args += ["-crf", "20", "-maxrate", "12M", "-bufsize", "24M"]
+        args += ["-crf", "18", "-maxrate", "16M", "-bufsize", "32M"]
     return args
 
 
@@ -116,12 +116,37 @@ def encode(
     return out
 
 
+def ready_as_is(src: MediaInfo) -> bool:
+    """A finished vertical video that platforms take as it is: 1080x1920 H.264 in 8-bit 4:2:0, standard
+    colour, a frame rate they accept and AAC sound. Re-encoding one only loses quality (and the
+    platform re-encodes it again), so it's sent untouched."""
+    if src.is_image or src.is_hdr or (src.width, src.height) != (TARGET_W, TARGET_H):
+        return False
+    if src.vcodec != "h264" or src.acodec != "aac" or output_fps(src.fps) is not None:
+        return False
+    return _pix_fmt(src.path) == "yuv420p"
+
+
+def _pix_fmt(path: str) -> str:
+    from ..ffmpeg import ffprobe_bin
+    import subprocess
+
+    result = subprocess.run([ffprobe_bin(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                             "stream=pix_fmt", "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    return result.stdout.strip()
+
+
 def normalize_video(src: MediaInfo, out: Path, fit: str = "auto") -> tuple[Path, MediaInfo]:
-    """Render the vertical master every other rendition is derived from."""
+    """Render the vertical master every other rendition is derived from (a straight copy when the
+    video is already in the right format: see ready_as_is)."""
     if src.is_image:
         raise MediaError(f"{Path(src.path).name} is an image, not a video")
     if src.duration <= 0:
         raise MediaError(f"{Path(src.path).name} has no measurable duration")
+    if ready_as_is(src):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        run_ffmpeg(["-i", src.path, "-map", "0:v:0", "-map", "0:a:0", "-c", "copy"] + CONTAINER_ARGS + [str(out)])
+        return out, probe(out)
     mode = resolve_fit(fit, src.aspect, TARGET_W / TARGET_H)
     source, prefix, extra = "0:v", "", None
     if src.is_hdr and has_filter("zscale"):

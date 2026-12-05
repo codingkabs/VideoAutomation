@@ -1,3 +1,4 @@
+import subprocess
 import pytest
 
 from videoautomation.errors import MediaError
@@ -108,3 +109,29 @@ def test_slideshow(media_dir, tmp_path):
     assert (info.width, info.height) == (1080, 1920)
     assert info.duration == pytest.approx(5.0, abs=0.15)
     assert info.has_audio
+
+
+def _video_stream_md5(path) -> str:
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"],
+                         capture_output=True, text=True, check=True).stdout
+    return out.strip()
+
+
+def test_a_finished_vertical_video_passes_through_untouched(media_dir, tmp_path):
+    """Re-encoding a finished reel only loses quality (and TikTok re-encodes it again)."""
+    from videoautomation.media.normalize import normalize_video, ready_as_is
+
+    ready = tmp_path / "ready.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=1080x1920:rate=30", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(ready)], check=True)
+    src = probe(ready)
+    assert ready_as_is(src)
+    out, master = normalize_video(src, tmp_path / "master.mp4")
+    assert _video_stream_md5(out) == _video_stream_md5(ready)  # the same frames, byte for byte
+    assert (master.width, master.height, master.vcodec, master.acodec) == (1080, 1920, "h264", "aac")
+
+    landscape = probe(media_dir / "landscape.mp4")
+    assert not ready_as_is(landscape)  # wrong shape: still converted
+    out2, m2 = normalize_video(landscape, tmp_path / "master2.mp4")
+    assert (m2.width, m2.height) == (1080, 1920)

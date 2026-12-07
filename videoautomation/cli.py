@@ -769,10 +769,19 @@ def _supervised_worker(settings: Settings) -> None:
         time.sleep(30)
 
 
+def worker_in_web(args: argparse.Namespace, env: dict | None = None) -> bool:
+    """Run the worker inside the web process: asked for (--worker, VAUTO_WORKER=on), or on Railway, which runs one
+    process per service and starts the image's CMD (no --worker), so booked posts would otherwise never go out.
+    Not with docker compose, which runs its own worker service."""
+    env = os.environ if env is None else env
+    return bool(getattr(args, "worker", False) or env.get("VAUTO_WORKER", "").lower() in ("1", "true", "on")
+                or env.get("RAILWAY_SERVICE_ID") or env.get("RAILWAY_ENVIRONMENT_ID") or env.get("RAILWAY_ENVIRONMENT"))
+
+
 def cmd_web(args: argparse.Namespace, settings: Settings) -> int:
     from .web.app import run
 
-    if getattr(args, "worker", False):
+    if worker_in_web(args):
         threading.Thread(target=_supervised_worker, args=(settings,), name="vauto-worker", daemon=True).start()
     run(settings, args.host, args.port)
     return 0

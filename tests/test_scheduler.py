@@ -126,3 +126,13 @@ def test_the_worker_survives_a_bad_round_and_keeps_a_heartbeat(monkeypatch):
     monkeypatch.setitem(scheduler.WORKER, "last_error", None)
     list(scheduler.worker_loop(JobStore(Path(":memory:")), lambda job: None, once=True))
     assert calls and "database locked" in scheduler.WORKER["last_error"] and scheduler.WORKER["last_round"]
+
+
+def test_the_worker_runs_inside_the_web_app_on_railway():
+    import argparse
+    from videoautomation.cli import worker_in_web
+    plain = argparse.Namespace(worker=False)
+    assert worker_in_web(argparse.Namespace(worker=True), {})
+    assert worker_in_web(plain, {"RAILWAY_SERVICE_ID": "abc"})          # Railway starts the image without --worker
+    assert worker_in_web(plain, {"VAUTO_WORKER": "on"})
+    assert not worker_in_web(plain, {})                                  # docker compose: its own worker service

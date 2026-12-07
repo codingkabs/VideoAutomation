@@ -244,9 +244,12 @@ def create_app(settings: Settings):
 
     @app.get("/api/health")
     def health():
-        """Is vauto up, and which platforms are set up? From settings only: no calls to any platform."""
-        return jsonify({"ok": True, "platforms": {r["key"]: {"name": r["name"], "ready": r["ready"]}
-                                                  for r in platform_rows() if r["status"] != "planned"},
+        """Is vauto up, which platforms are set up, and is the worker (in this process) posting? From settings
+        and the worker's heartbeat only: no calls to any platform."""
+        from ..scheduler import WORKER
+        return jsonify({"ok": True, "worker": dict(WORKER),
+                        "platforms": {r["key"]: {"name": r["name"], "ready": r["ready"]}
+                                      for r in platform_rows() if r["status"] != "planned"},
                         "slots": {"main": cfg().main_slots, "trial": cfg().trial_slots,
                                   "trial_daily_max": cfg().trial_daily_max}})
 

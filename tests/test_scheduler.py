@@ -91,3 +91,38 @@ def test_dependent_job_waits_for_pending_parent():
     results = run_due(store, lambda j: Pub([ok()]))
     assert results[0].status == "queued"
     assert store.get("child").status == "pending"
+
+
+def test_a_post_hours_late_is_not_published_by_surprise():
+    from videoautomation.scheduler import MISSED_AFTER
+    store = JobStore(Path(":memory:"))
+    due = utcnow()
+    store.insert(make_job("late", run_at=iso(due - MISSED_AFTER - timedelta(minutes=1))))
+    store.insert(make_job("soon", run_at=iso(due - timedelta(minutes=5))))
+    pub = Pub([ok()])
+    results = {r.status: r for r in run_due(store, lambda job: pub, now=due)}
+    assert pub.calls == 1 and "published" in results                       # 5 minutes late: still posted
+    assert "missed its time" in results["failed"].error and store.get("late").status == "failed"
+
+
+def test_late_reports_still_go_out():
+    store = JobStore(Path(":memory:"))
+    job = make_job("rep", run_at=iso(utcnow() - timedelta(hours=5)))
+    job.surface = "trial_report"
+    store.insert(job)
+    pub = Pub([PostResult("instagram", "trial_report", "reported")])
+    run_due(store, lambda job: pub)
+    assert pub.calls == 1
+
+
+def test_the_worker_survives_a_bad_round_and_keeps_a_heartbeat(monkeypatch):
+    from videoautomation import scheduler
+    calls = []
+
+    def boom(store, publisher_for, now=None):
+        calls.append(1)
+        raise RuntimeError("database locked")
+    monkeypatch.setattr(scheduler, "run_due", boom)
+    monkeypatch.setitem(scheduler.WORKER, "last_error", None)
+    list(scheduler.worker_loop(JobStore(Path(":memory:")), lambda job: None, once=True))
+    assert calls and "database locked" in scheduler.WORKER["last_error"] and scheduler.WORKER["last_round"]

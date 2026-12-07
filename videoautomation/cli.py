@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import auth, service
@@ -310,9 +311,12 @@ def cmd_worker(args: argparse.Namespace, settings: Settings) -> int:
     try:
         for result in worker_loop(store, publisher_for, interval=args.interval, once=args.once, tick=tick):
             failed = failed or result.status == "failed"
-            print(format_results([result], colour=colour, tz=zone(settings)), flush=True)
-            if result.status not in ("queued", "reported"):  # reports message you themselves
-                service.notify_results(settings, [result], "vauto worker")
+            try:                          # telling you must never stop posting
+                print(format_results([result], colour=colour, tz=zone(settings)), flush=True)
+                if result.status not in ("queued", "reported"):  # reports message you themselves
+                    service.notify_results(settings, [result], "vauto worker")
+            except Exception as exc:
+                print(f"vauto worker: couldn't send the result: {exc}", flush=True)
     except KeyboardInterrupt:
         return 0
     return 1 if failed else 0
@@ -751,12 +755,25 @@ def cmd_phone(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _supervised_worker(settings: Settings) -> None:
+    """The worker inside the web process (one process per service, e.g. Railway): started again if it ever
+    stops, so booked posts and Trial Reel numbers never just stop."""
+    from .scheduler import WORKER, iso, utcnow
+    WORKER["in_process"] = True
+    while True:
+        try:
+            cmd_worker(argparse.Namespace(interval=30.0, once=False), settings)
+        except Exception as exc:
+            WORKER["last_error"] = f"{iso(utcnow())} worker stopped: {type(exc).__name__}: {exc}"
+            print(f"vauto worker stopped ({exc}); starting it again in 30 s", flush=True)
+        time.sleep(30)
+
+
 def cmd_web(args: argparse.Namespace, settings: Settings) -> int:
     from .web.app import run
 
     if getattr(args, "worker", False):
-        worker_args = argparse.Namespace(interval=30.0, once=False)
-        threading.Thread(target=cmd_worker, args=(worker_args, settings), name="vauto-worker", daemon=True).start()
+        threading.Thread(target=_supervised_worker, args=(settings,), name="vauto-worker", daemon=True).start()
     run(settings, args.host, args.port)
     return 0
 

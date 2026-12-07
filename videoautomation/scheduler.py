@@ -232,9 +232,31 @@ def run_job(
         return result
 
 
+# A post this late isn't published: when the worker was down for hours, nothing goes out long after its time
+# by surprise. It's marked failed ("missed its time"), so you (and the pipeline) can post it again yourself.
+MISSED_AFTER = timedelta(hours=2)
+LATE_IS_FINE = ("trial_report",)        # reports can still go out late
+
+# The worker's heartbeat, for /api/health: when it started, its last round, its last error.
+WORKER: dict = {"in_process": False, "started": None, "last_round": None, "rounds": 0, "last_error": None}
+
+
 def run_due(store: JobStore, publisher_for: PublisherFor, now: datetime | None = None) -> list[PostResult]:
     store.release_stale()
-    return [run_job(store, row.job, publisher_for) for row in store.claim_due(now)]
+    now = now or utcnow()
+    out = []
+    for row in store.claim_due(now):
+        late = now - parse_iso(row.run_at)
+        if late > MISSED_AFTER and row.job.surface not in LATE_IS_FINE:
+            hours = late.total_seconds() / 3600
+            result = PostResult(row.job.platform, row.job.surface, "failed",
+                                error=f"missed its time by {hours:.1f} h (the worker wasn't running), so it wasn't "
+                                      "posted late")
+            store.finish(row.idem_key, result)
+            out.append(result)
+        else:
+            out.append(run_job(store, row.job, publisher_for))
+    return out
 
 
 def worker_loop(
@@ -245,11 +267,22 @@ def worker_loop(
     tick: Callable[[], None] | None = None,
 ) -> Iterator[PostResult]:
     """Yield results as due jobs run. With ``once`` it drains what is due and stops.
-    ``tick`` runs after each round (numbers refresh, weekly summary)."""
+    ``tick`` runs after each round (numbers refresh, weekly summary). A failing round is logged and the next
+    one runs anyway: the worker never stops quietly."""
+    WORKER["started"] = WORKER["started"] or iso(utcnow())
     while True:
-        yield from run_due(store, publisher_for)
+        try:
+            yield from run_due(store, publisher_for)
+        except Exception as exc:
+            WORKER["last_error"] = f"{iso(utcnow())} {type(exc).__name__}: {exc}"
+            print(f"vauto worker: round failed: {exc}", flush=True)
         if tick is not None:
-            tick()
+            try:
+                tick()
+            except Exception as exc:
+                WORKER["last_error"] = f"{iso(utcnow())} tick {type(exc).__name__}: {exc}"
+        WORKER["last_round"] = iso(utcnow())
+        WORKER["rounds"] += 1
         if once:
             return
         time.sleep(interval)
